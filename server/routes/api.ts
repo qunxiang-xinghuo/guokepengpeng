@@ -2753,4 +2753,234 @@ router.post('/demo/reset', requireAdmin, async (req, res) => {
   });
 });
 
+// ============================================================
+// 13. 板端同步（S100 板子 ↔ 云端）
+//
+// 板子负责：接收全部云端对话/记忆/选材记录，做实时多维分析，
+// 再把「用户画像 + 完整分析包」回传云端，供云端大模型使用。
+// 云端负责：提供一条可增量拉取的事件流，接收并保存板端回传的分析包。
+//
+// 约定详见 docs/board-sync.md。
+// ============================================================
+
+const BOARD_SYNC_MAX_LIMIT = 500;
+
+function boardSyncAuthorized(req: express.Request): boolean {
+  const expected = config.boardSyncToken;
+  if (!expected) return true; // 未配置令牌时不鉴权，仅用于本地演示
+  const provided = String(req.header('X-Board-Token') || req.query.token || '');
+  return provided === expected;
+}
+
+/** GET /api/sync/pull —— 板子拉取增量事件（含人设与材料参考数据） */
+router.get('/sync/pull', async (req, res) => {
+  if (!boardSyncAuthorized(req)) {
+    sendError(req, res, 401, 'BOARD_UNAUTHORIZED', '板端令牌不正确');
+    return;
+  }
+
+  const deviceId = String(req.query.device_id || '').trim();
+  if (!deviceId) {
+    sendError(req, res, 400, 'INVALID_INPUT', '缺少 device_id');
+    return;
+  }
+
+  const rawCursor = Number(req.query.cursor ?? 0);
+  const cursor = Number.isFinite(rawCursor) && rawCursor > 0 ? Math.floor(rawCursor) : 0;
+  const rawLimit = Number(req.query.limit ?? BOARD_SYNC_MAX_LIMIT);
+  const limit = Math.min(
+    Math.max(Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : BOARD_SYNC_MAX_LIMIT, 1),
+    BOARD_SYNC_MAX_LIMIT,
+  );
+
+  const totalRow = await db.prepare('SELECT COUNT(*) AS total FROM board_sync_events').get() as { total: number };
+  const total = Number(totalRow?.total ?? 0);
+
+  // cursor 超过当前总数（例如云端数据被清过），从头重发，板子按 id 去重
+  const fromStart = cursor > total;
+  const rows = await db.prepare(
+    `SELECT seq, event_id, type, doll_id, session_id, payload, created_at
+       FROM board_sync_events
+      WHERE seq > ?
+      ORDER BY seq ASC
+      LIMIT ?`,
+  ).all(fromStart ? 0 : cursor, limit) as Array<Record<string, unknown>>;
+
+  const events = rows.map((r) => {
+    let payload: unknown = {};
+    try {
+      payload = JSON.parse(String(r.payload));
+    } catch {
+      payload = { raw: String(r.payload) };
+    }
+    return {
+      seq: Number(r.seq),
+      id: String(r.event_id),
+      type: String(r.type),
+      dollId: r.doll_id == null ? null : String(r.doll_id),
+      sessionId: r.session_id == null ? null : String(r.session_id),
+      ts: String(r.created_at),
+      ...(payload && typeof payload === 'object' ? payload : { value: payload }),
+    };
+  });
+
+  const nextCursor = rows.length > 0 ? Number(rows[rows.length - 1].seq) : cursor;
+  const more = nextCursor < total;
+
+  // 参考数据：人设与材料。板端不自带副本，全部来自云端。
+  const personaRows = await db.prepare(
+    `SELECT id, name, mbti, mbti_group, cognitive_axis, tagline, material_hint,
+            speech_style, visual_trait, recommended_materials, opening_line, image_url, featured
+       FROM personas
+      ORDER BY featured DESC, mbti ASC`,
+  ).all() as Array<Record<string, unknown>>;
+
+  const personas = personaRows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    mbti: String(r.mbti),
+    mbtiGroup: String(r.mbti_group || 'NF'),
+    tagline: String(r.tagline),
+    materialHint: String(r.material_hint),
+    speechStyle: String(r.speech_style || ''),
+    visualTrait: String(r.visual_trait || ''),
+    recommendedMaterials: r.recommended_materials
+      ? (JSON.parse(String(r.recommended_materials)) as string[])
+      : [],
+    openingLine: String(r.opening_line),
+    imageUrl: String(r.image_url || ''),
+    featured: Number(r.featured) === 1,
+  }));
+
+  const materials = (await listMaterials(false)).map((m) => ({
+    id: m.id,
+    label: m.label,
+    category: m.category,
+    categoryLabel: MATERIAL_CATEGORY_LABELS[m.category] || '手作材料',
+    material: m.material,
+    visualHint: m.visualHint,
+    referenceImageUrl: m.referenceImageUrl,
+    inStock: m.inStock,
+  }));
+
+  sendSuccess(res, {
+    deviceId,
+    cursor: nextCursor,
+    total,
+    more,
+    fromStart,
+    serverTime: new Date().toISOString(),
+    events,
+    personas,
+    materials,
+  });
+});
+
+/** POST /api/sync/analysis —— 板子回传分析包 */
+router.post('/sync/analysis', async (req, res) => {
+  if (!boardSyncAuthorized(req)) {
+    sendError(req, res, 401, 'BOARD_UNAUTHORIZED', '板端令牌不正确');
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const deviceId = String(body.deviceId || body.device_id || '').trim();
+  const dollId = String(body.dollId || body.doll_id || '').trim();
+  const stage = String(body.stage || 'rules');
+  const version = Number(body.version ?? 0);
+
+  if (!deviceId || !dollId) {
+    sendError(req, res, 400, 'INVALID_INPUT', '缺少 deviceId 或 dollId');
+    return;
+  }
+  if (!Number.isFinite(version) || version <= 0) {
+    sendError(req, res, 400, 'INVALID_INPUT', 'version 必须是正整数');
+    return;
+  }
+
+  const analysis = body.analysis && typeof body.analysis === 'object'
+    ? body.analysis
+    : (body.payload && typeof body.payload === 'object' ? body.payload : {});
+  const sourceEvents = Number(body.sourceEvents ?? body.source_events ?? 0);
+
+  const existing = await db.prepare(
+    'SELECT version FROM board_analyses WHERE device_id = ? AND doll_id = ?',
+  ).get(deviceId, dollId) as { version: number } | undefined;
+
+  // 旧版本不回退：板子重算后版本号必须递增
+  if (existing && Number(existing.version) > version) {
+    sendError(req, res, 409, 'STALE_ANALYSIS_VERSION', '收到比已存版本更旧的分析包');
+    return;
+  }
+
+  await db.prepare(
+    `INSERT INTO board_analyses (device_id, doll_id, version, stage, analysis, source_events, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(device_id, doll_id) DO UPDATE SET
+       version = excluded.version,
+       stage = excluded.stage,
+       analysis = excluded.analysis,
+       source_events = excluded.source_events,
+       updated_at = excluded.updated_at`,
+  ).run(
+    deviceId,
+    dollId,
+    version,
+    stage,
+    JSON.stringify(analysis),
+    Number.isFinite(sourceEvents) ? sourceEvents : 0,
+    new Date().toISOString(),
+    new Date().toISOString(),
+  );
+
+  sendSuccess(res, { deviceId, dollId, version, stage, accepted: true });
+});
+
+/** GET /api/sync/analysis —— 云端读取板端回传的分析包 */
+router.get('/sync/analysis', async (req, res) => {
+  if (!boardSyncAuthorized(req)) {
+    sendError(req, res, 401, 'BOARD_UNAUTHORIZED', '板端令牌不正确');
+    return;
+  }
+
+  const dollId = String(req.query.doll_id || req.query.dollId || '').trim();
+  const deviceId = String(req.query.device_id || req.query.deviceId || '').trim();
+
+  if (dollId) {
+    const rows = await db.prepare(
+      'SELECT device_id, doll_id, version, stage, analysis, source_events, created_at FROM board_analyses WHERE doll_id = ?',
+    ).all(dollId) as Array<Record<string, unknown>>;
+    sendSuccess(res, {
+      items: rows.map((r) => ({
+        deviceId: String(r.device_id),
+        dollId: String(r.doll_id),
+        version: Number(r.version),
+        stage: String(r.stage),
+        sourceEvents: Number(r.source_events),
+        createdAt: String(r.created_at),
+        analysis: JSON.parse(String(r.analysis)),
+      })),
+    });
+    return;
+  }
+
+  const rows = await db.prepare(
+    'SELECT device_id, doll_id, version, stage, analysis, source_events, created_at FROM board_analyses' +
+    (deviceId ? ' WHERE device_id = ?' : '') +
+    ' ORDER BY updated_at DESC LIMIT 100',
+  ).all(...(deviceId ? [deviceId] : [])) as Array<Record<string, unknown>>;
+
+  sendSuccess(res, {
+    items: rows.map((r) => ({
+      deviceId: String(r.device_id),
+      dollId: String(r.doll_id),
+      version: Number(r.version),
+      stage: String(r.stage),
+      sourceEvents: Number(r.source_events),
+      createdAt: String(r.created_at),
+      analysis: JSON.parse(String(r.analysis)),
+    })),
+  });
+});
+
 export default router;

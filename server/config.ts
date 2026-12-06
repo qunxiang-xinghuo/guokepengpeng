@@ -93,6 +93,10 @@ export const config = {
   imageQueueLimit: positiveInteger(process.env.IMAGE_QUEUE_LIMIT, 5),
   outputProvider: 'mock' as const,
   demoAdminToken: process.env.DEMO_ADMIN_TOKEN?.trim() || '',
+  boardSyncToken: process.env.BOARD_SYNC_TOKEN?.trim() || '',
+  boardImageEndpoint: process.env.RDK_IMAGE_ENDPOINT?.trim() || '',
+  rdkAnalysisEndpoint: process.env.RDK_ANALYSIS_ENDPOINT?.trim() || '',
+  rdkDeviceId: process.env.RDK_DEVICE_ID?.trim() || 'rdk-s100-01',
   photoTtlHours: 24,
 };
 

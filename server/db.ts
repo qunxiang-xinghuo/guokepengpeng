@@ -44,14 +44,126 @@ export interface RuntimeSettings {
 }
 
 async function ensureColumnExists(table: string, column: string, definition: string): Promise<void> {
+
   const cols = await db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === column)) {
     await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 
+/**
+ * 板端同步结构：事件流 + 分析包。
+ * 幂等，可在每次启动时执行，保证老库自动补齐。
+ */
+async function ensureBoardSyncSchema(): Promise<void> {
+  await db.exec(`
+    -- 板端同步：把对话/记忆/娃娃的变更统一成一条可增量拉取的事件流。
+    -- seq 自增，板子用 cursor(=已收到的 seq) 增量拉取；total 是事件总数，用于对账。
+    CREATE TABLE IF NOT EXISTS board_sync_events (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      type TEXT NOT NULL CHECK(type IN ('chat', 'memory', 'doll')),
+      doll_id TEXT,
+      session_id TEXT,
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_board_sync_events_type
+      ON board_sync_events(type, seq);
+
+    -- 板端回传的分析包：每个娃娃一份，带版本号，板子重算后版本号递增。
+    CREATE TABLE IF NOT EXISTS board_analyses (
+      device_id TEXT NOT NULL,
+      doll_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      stage TEXT NOT NULL DEFAULT 'rules',
+      analysis TEXT NOT NULL,
+      source_events INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (device_id, doll_id)
+    );
+  `);
+
+  // 触发器：新消息/记忆/娃娃落库即写入事件流，板子下次拉取就能看到。
+  await db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_board_sync_message
+    AFTER INSERT ON messages
+    BEGIN
+      INSERT OR IGNORE INTO board_sync_events
+        (event_id, type, doll_id, session_id, payload, created_at)
+      VALUES (
+        'msg:' || NEW.id,
+        'chat',
+        NEW.doll_id,
+        NEW.session_id,
+        json_object(
+          'id', NEW.id,
+          'dollId', NEW.doll_id,
+          'sessionId', NEW.session_id,
+          'role', NEW.role,
+          'text', NEW.content,
+          'status', NEW.status,
+          'clientMessageId', NEW.client_message_id,
+          'replyAttempt', NEW.reply_attempt,
+          'ts', NEW.created_at
+        ),
+        NEW.created_at
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_board_sync_memory
+    AFTER INSERT ON memories
+    BEGIN
+      INSERT OR IGNORE INTO board_sync_events
+        (event_id, type, doll_id, session_id, payload, created_at)
+      VALUES (
+        'mem:' || NEW.id,
+        'memory',
+        NEW.doll_id,
+        NEW.session_id,
+        json_object(
+          'id', NEW.id,
+          'dollId', NEW.doll_id,
+          'sessionId', NEW.session_id,
+          'memoryType', NEW.type,
+          'text', NEW.value,
+          'source', NEW.source,
+          'ts', NEW.created_at
+        ),
+        NEW.created_at
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_board_sync_doll
+    AFTER INSERT ON dolls
+    BEGIN
+      INSERT OR IGNORE INTO board_sync_events
+        (event_id, type, doll_id, session_id, payload, created_at)
+      VALUES (
+        'doll:' || NEW.id,
+        'doll',
+        NEW.id,
+        NEW.owner_session_id,
+        json_object(
+          'id', NEW.id,
+          'dollId', NEW.id,
+          'sessionId', NEW.owner_session_id,
+          'kind', NEW.kind,
+          'name', NEW.name,
+          'personaId', NEW.persona_id,
+          'avatarUrl', NEW.avatar_url,
+          'ts', NEW.created_at
+        ),
+        NEW.created_at
+      );
+    END;
+  `);
+}
+
 let initialization: ReturnType<typeof initialize> | undefined;
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 export function initDatabase() {
   initialization ??= initialize().catch((error) => {
@@ -118,6 +230,10 @@ async function initialize(): Promise<{ recoveredRunningVersions: number; recover
           PRIMARY KEY (doll_id, visit_day)
         );
       `);
+    }
+    if (version < 8) {
+      // 板端同步：事件流 + 分析包（老库自动补齐）
+      await ensureBoardSyncSchema();
     }
     await db.prepare(
       "INSERT INTO app_settings (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -381,6 +497,8 @@ async function migrateAndSeed(): Promise<void> {
       ON sessions(visitor_key)
       WHERE visitor_key IS NOT NULL;
   `);
+
+  await ensureBoardSyncSchema();
 
   // Seed 16 MBTI personas
   const upsertPersona = db.prepare(`

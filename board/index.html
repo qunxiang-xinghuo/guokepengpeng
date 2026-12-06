@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>果壳碰碰</title>
+<style>
+  :root { --accent:#AE3EC9; --bg:#FBF6EE; --ink:#2B2622; --muted:#8A7F73; --card:#FFFFFF; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; }
+  button { font:inherit; cursor:pointer; }
+  input { font:inherit; }
+  .hide { display:none !important; }
+
+  /* 首页：做娃娃 */
+  .wrap { max-width:520px; margin:0 auto; padding:24px 18px 40px; }
+  .brand { font-size:13px; letter-spacing:4px; color:var(--accent); margin:8px 0 6px; }
+  h1 { font-size:28px; margin:0 0 6px; line-height:1.25; }
+  .lead { color:var(--muted); font-size:14px; margin:0 0 22px; line-height:1.6; }
+  .field { margin-bottom:18px; }
+  .field label { display:block; font-size:13px; color:var(--muted); margin-bottom:8px; }
+  .field input { width:100%; padding:12px 14px; border:1px solid #E6DCCF; border-radius:12px; background:var(--card); }
+  .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  .mbti { text-align:left; padding:12px 12px; border:1px solid #E6DCCF; border-radius:14px; background:var(--card); color:var(--ink); }
+  .mbti.on { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent) inset; }
+  .mbti b { display:block; font-size:16px; }
+  .mbti span { display:block; font-size:12px; color:var(--muted); margin-top:2px; }
+  .mbti em { display:block; font-style:normal; font-size:12px; margin-top:6px; color:var(--accent); }
+  .go { width:100%; margin-top:22px; padding:15px; border:0; border-radius:14px; background:var(--accent); color:#fff; font-size:17px; }
+  .go:disabled { opacity:.45; }
+
+  /* 聊天页 */
+  .top { position:sticky; top:0; z-index:2; background:var(--card); border-bottom:1px solid #EEE6DA;
+    display:flex; align-items:center; gap:10px; padding:12px 14px; }
+  .top .who { flex:1; min-width:0; }
+  .top .who b { font-size:17px; }
+  .top .who small { display:block; color:var(--muted); font-size:12px; }
+  .tag { font-size:12px; padding:3px 9px; border-radius:999px; background:var(--accent); color:#fff; }
+  .pill { border:1px solid #E6DCCF; background:var(--bg); border-radius:999px; padding:7px 12px; font-size:13px; }
+  .chat { max-width:520px; margin:0 auto; padding:16px 14px 96px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:82%; padding:11px 14px; border-radius:16px; font-size:15px; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
+  .msg.a { align-self:flex-start; background:var(--card); border:1px solid #EEE6DA; border-bottom-left-radius:4px; }
+  .msg.u { align-self:flex-end; background:var(--accent); color:#fff; border-bottom-right-radius:4px; }
+  .msg.think { color:var(--muted); font-style:italic; }
+  .bar { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid #EEE6DA; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  .bar form { max-width:520px; margin:0 auto; display:flex; gap:8px; }
+  .bar input { flex:1; padding:12px 14px; border:1px solid #E6DCCF; border-radius:999px; }
+  .bar button { padding:0 20px; border:0; border-radius:999px; background:var(--accent); color:#fff; }
+  .bar button:disabled { opacity:.45; }
+
+  /* 记忆抽屉 */
+  .mask { position:fixed; inset:0; background:rgba(0,0,0,.35); }
+  .drawer { position:fixed; left:0; right:0; bottom:0; max-height:78vh; overflow:auto; background:var(--card);
+    border-radius:20px 20px 0 0; padding:18px 18px calc(18px + env(safe-area-inset-bottom)); }
+  .drawer h2 { margin:0 0 4px; font-size:18px; }
+  .drawer .sub { color:var(--muted); font-size:13px; margin-bottom:12px; line-height:1.6; }
+  .note { display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid #EEE6DA; border-radius:12px; margin-bottom:8px; font-size:14px; }
+  .note span { flex:1; }
+  .note button { border:0; background:none; color:var(--muted); font-size:18px; line-height:1; }
+  .add { display:flex; gap:8px; margin:10px 0 14px; }
+  .add input { flex:1; padding:10px 12px; border:1px solid #E6DCCF; border-radius:10px; }
+  .add button { border:0; border-radius:10px; background:var(--accent); color:#fff; padding:0 14px; }
+  .close { width:100%; margin-top:6px; padding:12px; border:1px solid #E6DCCF; background:var(--bg); border-radius:12px; }
+  .card { background:var(--card); border:1px solid #E6DCCF; border-radius:12px; padding:10px 14px; font-size:14px; }
+  .link { font-size:12px; color:var(--muted); word-break:break-all; margin-top:10px; }
+</style>
+</head>
+<body>
+
+<section id="home" class="wrap hide">
+  <div class="brand">果壳碰碰 · 板端</div>
+  <h1>板端服务状态</h1>
+  <p class="lead">这是现场这台 RDK S100 板子的状态面板。果壳碰碰的网站在云端
+    （<a href="https://www.snapunfold.online" target="_blank" rel="noreferrer">www.snapunfold.online</a>），
+    板子负责把云端的全部对话收下来、实时分析，再把画像和分析包回传云端。</p>
+  <div class="field">
+    <label>云端同步</label>
+    <div id="syncBox" class="card">读取中…</div>
+  </div>
+  <div class="field">
+    <label>本地资料库（来自云端）</label>
+    <div id="libBox" class="card">读取中…</div>
+  </div>
+  <div class="field">
+    <label>板端已分析的娃娃</label>
+    <div id="dollBox" class="card">读取中…</div>
+  </div>
+</section>
+
+<section id="chat" class="hide">
+  <header class="top">
+    <div class="who"><b id="dname"></b><small id="dtitle"></small></div>
+    <span class="tag" id="dmbti"></span>
+    <button class="pill" id="openMem">记忆</button>
+  </header>
+  <div class="chat" id="log"></div>
+  <form class="bar" id="form">
+    <input id="text" maxlength="200" autocomplete="off" placeholder="跟它说点什么…">
+    <button id="send" type="submit">发送</button>
+  </form>
+</section>
+
+<div id="mask" class="mask hide"></div>
+<div id="drawer" class="drawer hide">
+  <h2>它记住的事</h2>
+  <div class="sub" id="memSub"></div>
+  <div id="notes"></div>
+  <form class="add" id="addForm">
+    <input id="newNote" maxlength="40" placeholder="直接告诉它一件要记住的事">
+    <button type="submit">记住</button>
+  </form>
+  <button class="close" id="closeMem">收起</button>
+  <div class="link" id="link"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (method, path, body) => {
+  const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ('请求失败 ' + r.status));
+  return data;
+};
+let isCloud = false;
+const dollId = () => {
+  const c = location.pathname.match(/^\/c\/([A-Za-z0-9_-]+)/);
+  const m = location.pathname.match(/^\/d\/([A-Za-z0-9]+)/);
+  if (c) { isCloud = true; return c[1]; }
+  return m ? m[1].toUpperCase() : '';
+};
+// 云端娃娃（网址 /c/…）走 /api/cloud/…，板子自己的娃娃（网址 /d/…）走 /api/dolls/…
+const P = () => (isCloud ? '/api/cloud/' : '/api/dolls/') + doll.id;
+const P4 = (id) => (isCloud ? '/api/cloud/' : '/api/dolls/') + id;
+const session = 's' + Math.random().toString(36).slice(2, 10);
+let picked = '', doll = null, busy = false;
+
+function bubble(text, mine, extra) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + (mine ? 'u' : 'a') + (extra ? ' ' + extra : '');
+  d.textContent = text;
+  $('log').appendChild(d);
+  window.scrollTo(0, document.body.scrollHeight);
+  return d;
+}
+
+async function showChat(id) {
+  try { doll = await api('GET', P4(id)); }
+  catch (e) { showHome(); return; }
+  document.documentElement.style.setProperty('--accent', doll.color);
+  $('home').classList.add('hide');
+  $('chat').classList.remove('hide');
+  $('dname').textContent = doll.name;
+  $('dmbti').textContent = doll.mbti;
+  $('dtitle').textContent = doll.persona_title + ' · 已聊 ' + doll.user_turns + ' 句';
+  $('log').innerHTML = '';
+  if (!doll.user_turns) {
+    const p = await api('GET', '/api/mbti');
+    const me = p.personas.find((x) => x.type === doll.mbti);
+    if (me) bubble(me.opener, false);
+  } else {
+    const mem = await api('GET', P4(id) + '/memory');
+    mem.turns.slice(-12).forEach((t) => bubble(t.text, t.role === 'user'));
+  }
+  $('link').textContent = '这个娃娃的网址：' + location.origin + doll.url +
+    (isCloud ? ' （它记得你们在网上聊过的全部内容，这些记录和分析都存在现场这台板子上）'
+             : ' （把这串网址写进 NFC 标签，手机碰一下娃娃就能打开）');
+  renderMemory();
+}
+
+function showHome() {
+  $('chat').classList.add('hide');
+  $('home').classList.remove('hide');
+}
+
+async function renderMemory() {
+  const mem = await api('GET', P() + '/memory');
+  doll.notes = mem.notes;
+  $('memSub').textContent = mem.notes.length
+    ? (isCloud ? '这些是板子从你们的全部对话里实时分析出来的、关于你的事。'
+               : '这些是它从你们的聊天里记下来的、关于你的事。点右边的 × 可以让它忘掉。')
+    : '它还没有记住什么。多聊几句，或者直接告诉它一件事。';
+  $('notes').innerHTML = '';
+  mem.notes.forEach((n) => {
+    const row = document.createElement('div');
+    row.className = 'note';
+    const s = document.createElement('span'); s.textContent = n;
+    const x = document.createElement('button'); x.textContent = '×'; x.title = '忘掉';
+    x.onclick = async () => { await api('DELETE', P() + '/memory', { note: n }); renderMemory(); };
+    row.append.apply(row, isCloud ? [s] : [s, x]);
+    $('notes').appendChild(row);
+  });
+}
+
+async function send(text) {
+  if (busy || !text.trim()) return;
+  busy = true;
+  $('send').disabled = true;
+  bubble(text, true);
+  $('text').value = '';
+  const wait = bubble('……（它在想）', false, 'think');
+  try {
+    const r = await api('POST', P() + '/chat', { message: text, session });
+    wait.textContent = r.reply;
+    wait.classList.remove('think');
+    $('dtitle').textContent = r.persona_title + ' · 已聊 ' + r.user_turns + ' 句';
+    renderMemory();
+  } catch (e) {
+    wait.textContent = '没送上：' + e.message;
+  }
+  busy = false;
+  $('send').disabled = false;
+  window.scrollTo(0, document.body.scrollHeight);
+}
+
+(async function init() {
+  const id = dollId();
+  if (id) { showChat(id); return; }
+  showHome();
+  await renderBoardStatus();
+})();
+
+async function renderBoardStatus() {
+  const line = (k, v) => '<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #EFE7DB">' +
+    '<span style="color:#8A7F73;font-size:13px">' + k + '</span><span style="font-size:14px">' + v + '</span></div>';
+  try {
+    const s = await api('GET', '/api/sync/status');
+    const link = s.link || {};
+    $('syncBox').innerHTML =
+      line('状态', link.state || '未配置云端') +
+      line('已拉取批次', link.pulls || 0) +
+      line('已收记录', link.events || 0) +
+      line('已回传分析', link.pushes || 0) +
+      line('云端记录总数', link.cloud_total == null ? '—' : link.cloud_total) +
+      line('板端记录数', link.board_total == null ? '—' : link.board_total) +
+      line('是否对齐', link.complete == null ? '—' : (link.complete ? '已对齐' : '未对齐')) +
+      (link.error ? line('最近错误', link.error) : '');
+  } catch (e) { $('syncBox').textContent = '读取失败：' + e.message; }
+  try {
+    const h = await api('GET', '/api/health');
+    const lib = h.library || {};
+    $('libBox').innerHTML =
+      line('人设', lib.personas || 0) +
+      line('材料', lib.materials || 0) +
+      line('来源', lib.source === 'cloud' ? '云端同步' : (lib.source || '—')) +
+      line('大模型', (h.llm && h.llm.ready) ? '就绪' : '未就绪');
+  } catch (e) { $('libBox').textContent = '读取失败：' + e.message; }
+  try {
+    const s = await api('GET', '/api/sync/status');
+    const dolls = s.dolls || [];
+    $('dollBox').innerHTML = dolls.length
+      ? dolls.map(d => line(d.name || d.id, '记录 ' + (d.events || 0) + ' 条 · 分析 v' + (d.version || 0) +
+          (d.stage === 'full' ? '（含模型层）' : ''))).join('')
+      : '<div style="color:#8A7F73;font-size:13px;padding:8px 0">还没有从云端收到娃娃的记录</div>';
+  } catch (e) { $('dollBox').textContent = '读取失败：' + e.message; }
+}
+$('form').onsubmit = (e) => { e.preventDefault(); send($('text').value); };
+$('openMem').onclick = () => { $('mask').classList.remove('hide'); $('drawer').classList.remove('hide'); renderMemory(); };
+$('closeMem').onclick = $('mask').onclick = () => { $('mask').classList.add('hide'); $('drawer').classList.add('hide'); };
+$('addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const n = $('newNote').value.trim();
+  if (!n) return;
+  await api('POST', P() + '/memory', { note: n });
+  $('newNote').value = '';
+  renderMemory();
+};
+</script>
+</body>
+</html>
