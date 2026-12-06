@@ -46,6 +46,7 @@ from brain import MBTI_TYPES, PERSONAS, persona_of, make_llm, build_prompt, buil
 from store import Store
 from cloud_link import make_cloud_link, start as start_cloud_link
 from sync import CloudVault
+import personality_colors
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("GUOKE_PORT", "8080"))
@@ -221,9 +222,41 @@ def api_v1_capabilities():
         "chat_ready": bool(llm.ready),
         "analysis": True,
         "analysis_dimensions": 12,
+        "wire_color_recognition": True,
+        "wire_color_types": len(personality_colors.PERSONALITY_COLORS),
         "library": vault.library.stats(),
         "cloud_link": cloud_link.status if cloud_link else None,
     }
+
+
+def api_v1_wire_color(body):
+    """识别线材属于哪种人格。
+
+    body: {"rgb": [r,g,b]} 或 {"pixels": [[r,g,b], ...]}（取中位色，更稳）
+    """
+    body = body or {}
+    rgb = body.get("rgb")
+    pixels = body.get("pixels")
+    if isinstance(pixels, list) and pixels:
+        res = personality_colors.match_median([tuple(p[:3]) for p in pixels if isinstance(p, (list, tuple))])
+    elif isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+        res = personality_colors.match_rgb(int(rgb[0]), int(rgb[1]), int(rgb[2]))
+    else:
+        raise ApiError(400, "需要 rgb 或 pixels")
+    if res.get("type"):
+        # 识别结果留在板子上，跟着分析一起回传云端
+        try:
+            vault.add_events("wire-colors", [{
+                "id": "wire-%d" % int(time.time() * 1000),
+                "ts": int(time.time()),
+                "type": "wire_color",
+                "text": "%s（%s）" % (res["name"], res["type"]),
+                "confidence": res["confidence"],
+                "mbti": res["type"],
+            }], analyze=False)
+        except Exception:
+            pass
+    return res
 
 
 def api_v1_analyze(body):
@@ -490,6 +523,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(api_v1_analyze(self._body()))
                 if v == ["capabilities"] and method == "GET":
                     return self._json(api_v1_capabilities())
+                if v == ["wire-color"] and method == "POST":
+                    return self._json(api_v1_wire_color(self._body()))
             rest = parts[1:]
             if rest == ["health"] and method == "GET":
                 return self._json(api_health())
