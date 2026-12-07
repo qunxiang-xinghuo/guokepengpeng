@@ -47,6 +47,8 @@ from store import Store
 from cloud_link import make_cloud_link, start as start_cloud_link
 from sync import CloudVault
 import personality_colors
+import tuning
+import tuning_page
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("GUOKE_PORT", "8080"))
@@ -300,6 +302,7 @@ def _cloud_doll(doll_id):
 def _cloud_view(prof):
     persona = persona_of(str(prof.get("mbti") or "").upper())
     a = vault.analysis(prof["doll_id"]) or {}
+    tune = tuning.load(vault, prof["doll_id"])
     return {
         "id": prof["doll_id"], "name": prof.get("name") or "小果壳",
         "mbti": prof.get("mbti") or "INFP", "persona_title": persona.get("title", ""),
@@ -308,6 +311,9 @@ def _cloud_view(prof):
         "url": "/c/" + prof["doll_id"], "user_turns": (a.get("stats") or {}).get("user_messages", 0),
         "notes": prof.get("notes", []), "memory_updated_at": prof.get("updated_at", 0),
         "about_user": a.get("about_user", ""), "next_moves": a.get("next_moves", []),
+        "speaking_rules": tuning.prompt_lines(tune),
+        "tuning_version": tune.get("version", 0),
+        "tuning_summary": tuning.summary(tune),
     }
 
 
@@ -327,20 +333,64 @@ def api_cloud_chat(doll_id, body):
     notes = list(prof.get("notes") or [])
     for h in vault.recall(doll_id, message)["memories"][:2]:       # 找出主人以前说过的相关的话
         notes.append("主人以前说过「%s」" % h["text"][:30])
+    # 调音层：这位主人的说话方式（性格骨架不动，表达方式随记忆变）
+    speaking = tuning.prompt_lines(tuning.load(vault, doll_id))
     began = time.time()
     failed = False
     try:
         reply = tidy_answer(llm.raw(
-            build_prompt(persona, name, notes, vault.last_pairs(doll_id, limit=4), message), timeout=150))
+            build_prompt(persona, name, notes, vault.last_pairs(doll_id, limit=4), message,
+                         speaking=speaking), timeout=150))
     except Exception as e:  # noqa
         reply, failed = "（娃娃眨了眨眼，一时没接上话）你能再说一遍吗？", True
         llm.error = str(e)
     if not reply:
         reply = "（娃娃想了半天，还是没想好怎么说）换个说法试试？"
     vault.add_local_pair(doll_id, message, reply, session)          # 也记进板子的全量记录里
-    view = _cloud_view(prof)
-    view.update({"reply": reply, "model_failed": failed, "elapsed_s": round(time.time() - began, 1)})
+    # add_local_pair 会同步重算 12 维分析，所以这里拿到的就是包含本轮的新画像
+    try:
+        _tune, learned = tuning.update_from_analysis(vault, doll_id, vault.analysis(doll_id))
+        for c in learned:
+            sys.stderr.write("调音：%s %s → %s（%s）\n" % (c["label"], c.get("from"), c.get("to"), c["why"]))
+    except Exception as e:  # noqa
+        learned = []
+        sys.stderr.write("调音层失败（不影响聊天）：%r\n" % e)
+    view = _cloud_view(_cloud_doll(doll_id))     # 重读一遍：返回的是聊完之后的画像，不是聊天前的快照
+    view.update({"reply": reply, "model_failed": failed, "elapsed_s": round(time.time() - began, 1),
+                 "learned": learned})
     return view
+
+
+def api_cloud_tuning(doll_id, recompute=False):
+    """看这个娃娃的说话方式被调成了什么样。
+
+    POST 会用已有记录重算一次：演示时不用现聊十几轮，也能让评委看到参数在动。
+    """
+    prof = _cloud_doll(doll_id)
+    learned = []
+    if recompute:
+        _tune, learned = tuning.update_from_analysis(vault, doll_id, vault.analysis(doll_id))
+    view = tuning.public_view(tuning.load(vault, doll_id))
+    view.update({"id": doll_id, "name": prof.get("name") or "小果壳",
+                 "mbti": prof.get("mbti") or "", "learned_now": learned})
+    return view
+
+
+def api_persona_state(doll_id=""):
+    """全部娃娃的调音状态总览；给 doll_id 就只看一个。"""
+    if doll_id:
+        return api_cloud_tuning(doll_id)
+    out = []
+    for meta in vault.list_dolls():
+        did = meta.get("id")
+        if not did:
+            continue
+        st = tuning.load(vault, did)
+        out.append({"id": did, "name": meta.get("name") or "", "mbti": meta.get("mbti") or "",
+                    "version": st.get("version", 0), "knobs": st.get("knobs", {}),
+                    "summary": tuning.summary(st), "speaking_rules": tuning.prompt_lines(st)})
+    return {"dolls": out, "knob_labels": tuning.LABEL,
+            "note": "MBTI 性格骨架不变，这些旋钮只调说话方式；每次改动都带依据，可回滚"}
 
 
 def api_cloud_memory_get(doll_id):
@@ -489,6 +539,12 @@ class Handler(BaseHTTPRequestHandler):
         self._headers(200, "text/html; charset=utf-8", len(body))
         self.wfile.write(body)
 
+    def _tuning_page(self):
+        """演示页：手机扫一下就能看到说话方式在被调整。"""
+        body = tuning_page.PAGE.encode("utf-8")
+        self._headers(200, "text/html; charset=utf-8", len(body))
+        self.wfile.write(body)
+
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
@@ -511,6 +567,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._headers(204, "text/plain", 0)
             if method == "GET" and (not parts or parts[0] in ("d", "c")):
                 return self._page()
+            if method == "GET" and parts == ["tuning"]:
+                return self._tuning_page()
             if parts[:1] != ["api"] and parts[:1] != ["v1"]:
                 raise ApiError(404, "没有这个地址")
             # ---- 云端按约定调板端的接口（见 docs/board-sync.md） ----
@@ -530,6 +588,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api_health())
             if rest == ["mbti"] and method == "GET":
                 return self._json(api_mbti())
+            # ---- 人设调音层：说话方式随长期记忆演化 ----
+            if rest == ["persona", "state"] and method == "GET":
+                return self._json(api_persona_state((query.get("doll_id") or [""])[0]))
             # ---- 云端记忆仓库 ----
             if rest[:1] == ["nfc"] and len(rest) == 3 and method == "GET":
                 meta = vault.resolve_alias(rest[2])
@@ -572,6 +633,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(api_cloud_get(doll_id))
                 elif rest[2:] == ["chat"] and method == "POST":
                     return self._json(api_cloud_chat(doll_id, self._body()))
+                elif rest[2:] == ["tuning"]:
+                    if method == "GET":
+                        return self._json(api_cloud_tuning(doll_id))
+                    if method == "POST":
+                        return self._json(api_cloud_tuning(doll_id, recompute=True))
                 elif rest[2:] == ["memory"]:
                     if method == "GET":
                         return self._json(api_cloud_memory_get(doll_id))

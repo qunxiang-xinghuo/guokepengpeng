@@ -109,16 +109,22 @@ def tidy_answer(raw):
     return out
 
 
-def build_prompt(persona, doll_name, notes, history, user_msg):
+def build_prompt(persona, doll_name, notes, history, user_msg, speaking=None):
     """生成对话提示。history 是 [(主人说的话, 娃娃的回答), ...]。
 
     措辞经过板端模型实测：不能出现「扮演」「旁白」「规则」这类词，
     否则模型会把它当成写作任务。要用「你正在和主人聊天」这种直白的说法。
+
+    speaking 是调音层算出来的说话方式（见 tuning.py），排在性格描述之后：
+    性格是骨架不动，说话方式随这位主人变。
     """
     parts = [
         "你是一个用果壳和落叶做的小娃娃，名字叫%s，性格%s：%s，说话%s。"
         % (doll_name, persona["type"], persona["traits"], persona["style"]),
     ]
+    if speaking:
+        parts.append("和这位主人相处时，你的说话方式："
+                     + "；".join(_one_line(s, 30) for s in speaking[:5]) + "。")
     if notes:
         parts.append("你记得关于主人的事：" + "；".join(_one_line(n, 40) for n in notes[:12]) + "。")
     else:
